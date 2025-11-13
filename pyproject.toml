@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tts_webui_extension.styletts2"
-version = "0.1.0"
+version = "0.1.1"
 description = "StyleTTS2 is a text-to-speech model that generates high-quality speech with controllable style"
 authors = [
     {name = "rsxdalv"}
@@ -16,7 +16,7 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 dependencies = [
-    "styletts2 @ https://github.com/rsxdalv/StyleTTS2/releases/download/v0.1.8/styletts2-0.1.8-py3-none-any.whl",
+    "tts-webui.styletts2>=0.1.11"
 ]
 
 [project.urls]
