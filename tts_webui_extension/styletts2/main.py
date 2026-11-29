@@ -204,6 +204,10 @@ def main_ui_tab():
 
 def extension__tts_generation_webui():
     ui()
+    from .openai_api_adapter import register
+
+    register()
+
     return {
         "package_name": "extension_styletts2",
         "name": "StyleTTS2",
