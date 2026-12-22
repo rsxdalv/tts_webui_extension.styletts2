@@ -8,7 +8,8 @@ What the engine does with a request: ``tts_webui_extension.styletts2.main.tts`` 
 keyword, so the request's ``voice`` and ``speed`` are accepted and ignored by the model (its
 voice cloning tabs say "Not implemented yet"). They are still passed, as before, so an engine
 version that learns them gets them. The knobs that count arrive in ``params`` (a preset's
-``alpha``, ``beta``, ``diffusion_steps``, ``embedding_scale``).
+``alpha``, ``beta``, ``diffusion_steps``, ``embedding_scale``, and ``model_name``, a folder in
+data/models/styletts2 with the user's own weights).
 """
 
 import logging

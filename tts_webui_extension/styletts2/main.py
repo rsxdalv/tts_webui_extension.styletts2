@@ -1,10 +1,16 @@
+import contextlib
 import functools
+import os
+
 import gradio as gr
+from gradio_iconbutton import IconButton
 
 from tts_webui.decorators.gradio_dict_decorator import dictionarize
 from tts_webui.utils.randomize_seed import randomize_seed_ui
 from tts_webui.utils.manage_model_state import manage_model_state
 from tts_webui.utils.list_dir_models import unload_model_button
+from tts_webui.utils.OpenFolderButton import OpenFolderButton
+from tts_webui.utils.get_path_from_root import get_path_from_root
 from tts_webui.decorators.decorator_apply_torch_seed import decorator_apply_torch_seed
 from tts_webui.decorators.decorator_log_generation import decorator_log_generation
 from tts_webui.decorators.decorator_save_metadata import decorator_save_metadata
@@ -20,11 +26,56 @@ from tts_webui.extensions_loader.decorator_extensions import (
 
 SAMPLE_RATE = 24_000
 
+# The user's own weights: one folder per model, with one .pth checkpoint and its config.yml
+MODELS_DIR = get_path_from_root("data", "models", "styletts2")
+# A folder of this name replaces the default model's download
+DEFAULT_MODEL = "libritts"
 
-@manage_model_state("style_tts2")
-def get_model(model_name=""):
-    from styletts2.tts import StyleTTS2
 
+def list_models():
+    os.makedirs(MODELS_DIR, exist_ok=True)
+    return [("LibriTTS (default)", "")] + [
+        (name, name)
+        for name in sorted(os.listdir(MODELS_DIR))
+        if name != DEFAULT_MODEL and os.path.isdir(os.path.join(MODELS_DIR, name))
+    ]
+
+
+def find_local_model(model_name):
+    """(checkpoint, config) of a folder in data/models/styletts2, or (None, None) to
+    download the default model."""
+    name = model_name or DEFAULT_MODEL
+    if name != os.path.basename(name) or name in (".", ".."):
+        raise ValueError(f"model_name is the name of a folder in {MODELS_DIR}")
+    folder = os.path.join(MODELS_DIR, name)
+    # lexists: a broken link (say, an unplugged drive) is an error, not a reason to download
+    if not model_name and not os.path.lexists(folder):
+        return None, None
+    checkpoints = (
+        [
+            f
+            for f in os.listdir(folder)
+            if f.endswith(".pth") and os.path.isfile(os.path.join(folder, f))
+        ]
+        if os.path.isdir(folder)
+        else []
+    )
+    if len(checkpoints) != 1:
+        raise FileNotFoundError(
+            f"{folder} needs exactly one .pth checkpoint, found {len(checkpoints)}"
+        )
+    config = os.path.join(folder, "config.yml")
+    if not os.path.isfile(config):
+        import styletts2
+
+        # the LibriTTS config that comes with the package
+        config = os.path.join(
+            os.path.dirname(styletts2.__file__), "Configs", "config_libritts.yml"
+        )
+    return os.path.join(folder, checkpoints[0]), config
+
+
+def download_punkt():
     # ensure that nltk punkt_tab is downloaded
     import nltk
 
@@ -34,19 +85,48 @@ def get_model(model_name=""):
         print("Downloading NLTK punkt resource...")
         nltk.download("punkt_tab")
 
-    return StyleTTS2(
-        model_checkpoint_path=None if model_name == "" else model_name,
-        config_path=None,
-    )
+
+@contextlib.contextmanager
+def full_torch_load():
+    """StyleTTS2's checkpoints pickle more than tensors, which torch 2.6 and later refuse
+    by default. Lift that only while the model loads."""
+    key = "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"
+    previous = os.environ.get(key)
+    os.environ[key] = "1"
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ[key]
+        else:
+            os.environ[key] = previous
+
+
+@manage_model_state("style_tts2")
+def get_model(model_name=""):
+    checkpoint, config = find_local_model(model_name)
+
+    from styletts2.tts import StyleTTS2
+
+    download_punkt()
+
+    if checkpoint:
+        print(f"Loading StyleTTS2 from {checkpoint} with {config}")
+
+    with full_torch_load():
+        return StyleTTS2(model_checkpoint_path=checkpoint, config_path=config)
 
 
 def preview_phonemization(text):
     from nltk.tokenize import word_tokenize
+    from styletts2.phoneme import PhonemeConverterFactory
 
-    style_tts2_model = get_model("")
+    # the phonemizer needs no model weights, so none are loaded (or downloaded)
+    download_punkt()
+    phoneme_converter = PhonemeConverterFactory.load_phoneme_converter("gruut")
     text = text.strip()
     text = text.replace('"', "")
-    phonemized_text = style_tts2_model.phoneme_converter.phonemize(text)
+    phonemized_text = phoneme_converter.phonemize(text)
     ps = word_tokenize(phonemized_text)
     phoneme_string = " ".join(ps)
     return phoneme_string
@@ -58,9 +138,10 @@ def tts(
     beta=0.7,
     diffusion_steps=5,
     embedding_scale=1,
+    model_name="",
     **kwargs,
 ):
-    model = get_model("")
+    model = get_model(model_name or "")
     audio_array = model.inference(
         text=text,
         alpha=alpha,
@@ -100,6 +181,9 @@ def ui():
         As a result, the phonemizer is a MIT licensed subsitute.
 
         Parameters:
+        * model: LibriTTS (default), or your own weights: put each in its own folder under
+          `data/models/styletts2` (one `.pth` and its `config.yml`; links work). A folder
+          named `libritts` replaces the default download.
         * text: Input text to turn into speech.
         * alpha: Determines timbre of speech, higher means style is more suitable to text than to the target voice.
         * beta: Determines prosody of speech, higher means style is more suitable to text than to the target voice.
@@ -121,6 +205,15 @@ def ui():
 
 def main_ui_tab():
     with gr.Column():
+        with gr.Row():
+            model_name = gr.Dropdown(label="Model", choices=list_models(), value="")
+            IconButton("refresh").click(
+                fn=lambda: gr.Dropdown(choices=list_models()),
+                outputs=[model_name],
+                api_name="style_tts2_get_models",
+            )
+            OpenFolderButton(MODELS_DIR, api_name="style_tts2_open_model_dir")
+
         text = gr.Textbox(label="Text", lines=3, placeholder="Enter text here...")
 
         generate_button = gr.Button("Generate", variant="primary")
@@ -176,6 +269,7 @@ def main_ui_tab():
         seed, randomize_seed_callback = randomize_seed_ui()
 
         input_dict = {
+            model_name: "model_name",
             text: "text",
             alpha: "alpha",
             beta: "beta",
